@@ -1,0 +1,18 @@
+serverAddr = "{{ .Envs.JM_RELAY_HOST }}"
+serverPort = {{ .Envs.JM_CONTROL_PORT }}
+
+log.level = "warn"
+log.disablePrintColor = true
+auth.method = "token"
+auth.tokenSource.type = "file"
+auth.tokenSource.file.path = "{{ .Envs.JM_TOKEN_FILE }}"
+transport.tls.enable = true
+transport.tls.trustedCaFile = "{{ .Envs.JM_RELAY_CA }}"
+transport.tls.serverName = "{{ .Envs.JM_RELAY_HOST }}"
+
+[[proxies]]
+name = "jianmi-web"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = {{ .Envs.JM_REMOTE_PORT }}
+remotePort = {{ .Envs.JM_RELAY_PORT }}

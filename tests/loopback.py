@@ -1,7 +1,9 @@
 """仅本机回环，证书、服务、目录均为临时测试专用。"""
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import argparse
 import http.client
+import secrets
 import os
 from pathlib import Path
 import socket
@@ -66,7 +68,42 @@ def verify(ctx, listen, path, expected, method='GET'):
         conn.close()
 
 
+def relay(ctx, env, tmp, ca, ca_key, openssl, extensions):
+    token = tmp / 'test.token'
+    token.write_text(secrets.token_hex(32))
+    key, crt, csr = tmp / 'relay.key', tmp / 'relay.crt', tmp / 'relay.csr'
+    openssl('req', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=127.0.0.1',
+            '-out', csr, '-keyout', key)
+    openssl('x509', '-req', '-in', csr, '-CA', ca, '-CAkey', ca_key, '-days', '1',
+            '-CAcreateserial', '-extfile', extensions, '-out', crt)
+    control, remote, entry = port(), port(), port()
+    base = dict(PATH=env['PATH'], HOME=str(tmp), JM_TOKEN_FILE=str(token),
+                JM_CONTROL_PORT=control, JM_RELAY_PORT=entry)
+    frps = dict(base, JM_RELAY_BIND='127.0.0.1', JM_RELAY_CERT=str(crt),
+                JM_RELAY_KEY=str(key))
+    frpc = dict(base, JM_RELAY_HOST='127.0.0.1', JM_RELAY_CA=str(ca),
+                JM_REMOTE_PORT=remote)
+    for binary, config, scope in [('frps', 'relay/frps.toml', frps),
+                                  ('frpc', 'agent/frpc.toml', frpc)]:
+        subprocess.run([binary, 'verify', '-c', config], cwd=ROOT, env=scope, check=True)
+    with service(['caddy', 'run', '--config', 'agent/Caddyfile.remote'],
+                 dict(env, JM_REMOTE_PORT=remote), remote), service(
+                     ['frps', '-c', 'relay/frps.toml'], frps, control), service(
+                     ['frpc', '-c', 'agent/frpc.toml'], frpc, entry):
+        verify(ctx, entry, '/api/v1/health', 200)
+        verify(ctx, entry, '/api/v1/join', 200, 'POST')
+        verify(ctx, entry, '/api/v1/members', 200)
+        verify(ctx, entry, '/api/v1/members/1', 403, 'POST')
+        for noun in ['admin', 'settings', 'bootstrap', 'license', 'devices', 'audit', 'tools']:
+            verify(ctx, entry, '/api/v1/' + noun, 403)
+    verify(ctx, env['JM_PORT'], '/api/v1/health', 200)
+    print('TCP 透传、管理路由限制与中继停用验证通过')
+
+
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--relay', action='store_true')
+    args = parser.parse_args()
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix='jm-loopback-') as directory, \
             ThreadingHTTPServer(('127.0.0.1', 0), Echo) as web:
@@ -94,6 +131,8 @@ def main():
         with service(['caddy', 'run', '--config', 'agent/Caddyfile'], env, local):
             verify(ctx, local, '/api/v1/health', 200)
             verify(ctx, local, '/api/v1/settings', 200)
+            if args.relay:
+                relay(ctx, env, tmp, ca, ca_key, openssl, extensions)
         web.shutdown()
         print('企业 HTTPS 回环验证通过')
 

@@ -1,0 +1,29 @@
+{
+	admin off
+	auto_https off
+	servers {
+		protocols h1 h2
+	}
+}
+
+https://{$JM_HOST:localhost}:{$JM_REMOTE_PORT:8444} {
+	bind 127.0.0.1
+	tls "{$JM_CERT}" "{$JM_KEY}"
+	header {
+		Cache-Control "no-store"
+		Referrer-Policy "no-referrer"
+		X-Content-Type-Options "nosniff"
+		-Server
+	}
+
+	@private path_regexp private (?i)^/api/v1/(admin|settings|bootstrap|licenses?|devices|audit|tools)(/|$)
+	@members {
+		path_regexp members (?i)^/api/v1/members(/|$)
+		not method GET
+	}
+	route {
+		respond @private 403
+		respond @members 403
+		reverse_proxy 127.0.0.1:{$JM_WEB_PORT:4880}
+	}
+}

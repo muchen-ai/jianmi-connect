@@ -1,0 +1,14 @@
+bindAddr = "{{ if .Envs.JM_RELAY_BIND }}{{ .Envs.JM_RELAY_BIND }}{{ else }}127.0.0.1{{ end }}"
+bindPort = {{ .Envs.JM_CONTROL_PORT }}
+proxyBindAddr = "{{ if .Envs.JM_RELAY_BIND }}{{ .Envs.JM_RELAY_BIND }}{{ else }}127.0.0.1{{ end }}"
+allowPorts = [{single = {{ .Envs.JM_RELAY_PORT }}}]
+maxPortsPerClient = 1
+
+log.level = "warn"
+log.disablePrintColor = true
+auth.method = "token"
+auth.tokenSource.type = "file"
+auth.tokenSource.file.path = "{{ .Envs.JM_TOKEN_FILE }}"
+transport.tls.force = true
+transport.tls.certFile = "{{ .Envs.JM_RELAY_CERT }}"
+transport.tls.keyFile = "{{ .Envs.JM_RELAY_KEY }}"
