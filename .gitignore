@@ -1,0 +1,15 @@
+.DS_Store
+.local/
+.env
+.env.*
+*.log
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.ovpn
+*.conf
+*.local.*
+*.pcap
+*.pcapng
