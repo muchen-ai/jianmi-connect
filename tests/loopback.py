@@ -25,6 +25,7 @@ def port():
 class Echo(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
+        self.send_header('Test-Remote', self.headers.get('X-Jianmi-Remote', 'absent'))
         self.end_headers()
         self.wfile.write(b'synthetic')
 
@@ -55,15 +56,17 @@ def service(cmd, env, listen):
             process.wait(timeout=5)
 
 
-def verify(ctx, listen, path, expected, method='GET'):
+def verify(ctx, listen, path, expected, method='GET', remote=False):
     conn = http.client.HTTPSConnection('127.0.0.1', int(listen), context=ctx, timeout=4)
     try:
-        conn.request(method, path)
+        conn.request(method, path, headers={'X-Jianmi-Remote': 'client-supplied'})
         response = conn.getresponse()
         if response.status != expected:
             raise ValueError(f'{path} 预期 {expected} 实际 {response.status}')
         if expected == 200 and response.read() != b'synthetic':
             raise ValueError('未收到测试响应')
+        if expected == 200 and response.getheader('Test-Remote') != ('1' if remote else 'absent'):
+            raise ValueError('入口标记未正确设置')
     finally:
         conn.close()
 
@@ -90,11 +93,12 @@ def relay(ctx, env, tmp, ca, ca_key, openssl, extensions):
                  dict(env, JM_REMOTE_PORT=remote), remote), service(
                      ['frps', '-c', 'relay/frps.toml'], frps, control), service(
                      ['frpc', '-c', 'agent/frpc.toml'], frpc, entry):
-        verify(ctx, entry, '/api/v1/health', 200)
-        verify(ctx, entry, '/api/v1/join', 200, 'POST')
-        verify(ctx, entry, '/api/v1/members', 200)
+        for path in ['health', 'me', 'csrf', 'members', 'me/sessions']:
+            verify(ctx, entry, '/api/v1/' + path, 200, remote=True)
+        for path in ['join', 'sessions']:
+            verify(ctx, entry, '/api/v1/' + path, 200, 'POST', remote=True)
         verify(ctx, entry, '/api/v1/members/1', 403, 'POST')
-        for noun in ['admin', 'settings', 'bootstrap', 'license', 'devices', 'audit', 'tools']:
+        for noun in ['admin', 'settings', 'bootstrap', 'license', 'devices', 'audit', 'tools', 'me/tools']:
             verify(ctx, entry, '/api/v1/' + noun, 403)
     verify(ctx, env['JM_PORT'], '/api/v1/health', 200)
     print('TCP 透传、管理路由限制与中继停用验证通过')
