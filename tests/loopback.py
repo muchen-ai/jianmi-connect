@@ -1,0 +1,102 @@
+"""仅本机回环，证书、服务、目录均为临时测试专用。"""
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import http.client
+import os
+from pathlib import Path
+import socket
+import ssl
+import subprocess
+import tempfile
+import threading
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def port():
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        return str(sock.getsockname()[1])
+
+
+class Echo(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b'synthetic')
+
+    do_POST = do_GET
+
+    def log_message(self, *args):
+        pass
+
+
+@contextmanager
+def service(cmd, env, listen):
+    process = subprocess.Popen(cmd, env=env, cwd=ROOT)
+    try:
+        for _ in range(100):
+            if process.poll() is not None:
+                raise RuntimeError(f'{cmd[0]} 未成功启动')
+            try:
+                with socket.create_connection(('127.0.0.1', int(listen)), timeout=1):
+                    break
+            except OSError:
+                time.sleep(.1)
+        else:
+            raise TimeoutError(cmd[0])
+        yield
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            process.wait(timeout=5)
+
+
+def verify(ctx, listen, path, expected, method='GET'):
+    conn = http.client.HTTPSConnection('127.0.0.1', int(listen), context=ctx, timeout=4)
+    try:
+        conn.request(method, path)
+        response = conn.getresponse()
+        if response.status != expected:
+            raise ValueError(f'{path} 预期 {expected} 实际 {response.status}')
+        if expected == 200 and response.read() != b'synthetic':
+            raise ValueError('未收到测试响应')
+    finally:
+        conn.close()
+
+
+def main():
+    os.umask(0o077)
+    with tempfile.TemporaryDirectory(prefix='jm-loopback-') as directory, \
+            ThreadingHTTPServer(('127.0.0.1', 0), Echo) as web:
+        tmp = Path(directory)
+        ca, ca_key = tmp / 'authority.crt', tmp / 'authority.key'
+        csr, crt, key = tmp / 'test.csr', tmp / 'test.crt', tmp / 'test.key'
+        def openssl(*args):
+            subprocess.run(['openssl', *args], check=True, stderr=subprocess.DEVNULL)
+
+        openssl('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+                '-subj', '/CN=Local Test Root', '-addext', 'basicConstraints=critical,CA:TRUE',
+                '-out', ca, '-keyout', ca_key)
+        openssl('req', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=127.0.0.1',
+                '-out', csr, '-keyout', key)
+        extensions = tmp / 'extensions'
+        extensions.write_text('subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n')
+        openssl('x509', '-req', '-in', csr, '-CA', ca, '-CAkey', ca_key, '-days', '1',
+                '-CAcreateserial', '-extfile', extensions, '-out', crt)
+        ctx = ssl.create_default_context(cafile=str(ca))
+        threading.Thread(target=web.serve_forever, daemon=True).start()
+        local = port()
+        env = dict(PATH=os.environ['PATH'], HOME=directory, JM_HOST='127.0.0.1',
+                   JM_BIND='127.0.0.1', JM_PORT=local, JM_WEB_PORT=str(web.server_port),
+                   JM_CERT=str(crt), JM_KEY=str(key))
+        with service(['caddy', 'run', '--config', 'agent/Caddyfile'], env, local):
+            verify(ctx, local, '/api/v1/health', 200)
+            verify(ctx, local, '/api/v1/settings', 200)
+        web.shutdown()
+        print('企业 HTTPS 回环验证通过')
+
+
+if __name__ == '__main__':
+    main()
