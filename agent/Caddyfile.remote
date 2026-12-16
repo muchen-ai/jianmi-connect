@@ -27,6 +27,7 @@ https://{$JM_HOST:localhost}:{$JM_REMOTE_PORT:8444} {
 		respond @members 403
 		rewrite @mobile /m/index.html
 		reverse_proxy 127.0.0.1:{$JM_WEB_PORT:4880} {
+			header_up Cookie "JIANMI_SESSION={http.request.cookie.JIANMI_SESSION}"
 			header_up X-Jianmi-Remote 1
 		}
 	}

@@ -14,18 +14,20 @@ python3 tests/loopback.py --relay
 
 ## 复用企业公网主机
 
+只有 IP 地址也可联调。将下文的主机名换为实际可达的 IP，业务和控制证书分别包含用于验证的 IP SAN。App 需要信任业务证书的签发机构。不得关闭证书验证。管理员可在企业内网「企业与备份」把 HTTPS 员工入口转换为连接码，员工手机只解码地址并在企业登录。生成连接码不代表代理已经连通。
+
 按一家企业、一个中继实例配置。以下名称和端口仅作示例。已有企业 VPN 且手机能访问企业 HTTPS 服务时可省去中继。
 
 | 入口 | 谁连接 | 部署位置与凭据 |
 | --- | --- | --- |
-| `office.example.test:18443` | 员工手机或电脑 | DNS 指向中继。中继只转发 TCP，业务证书及私钥留在企业主机 |
+| `office.example.test:19443` | 员工手机或电脑 | DNS 指向中继。中继只转发 TCP，业务证书及私钥留在企业主机 |
 | `relay.example.test:17400` | 企业 frpc 主动出站 | DNS 可指向同一台中继。frps 持有独立控制证书，frpc 校验该域名和 [CA 证书](https://gofrp.org/en/docs/features/common/network/network-tls/) |
 | `127.0.0.1:8444` | 本机 frpc | 远程专用 Caddy 终止业务 TLS，转发到本机 Web 的 `4880` 端口 |
 
 1. 在企业主机确认已完成初始化、启用安全 Cookie，并装有[手机站点](../agent/README.md#手机接入)。中继不安装企业应用，不存放业务私钥、账号或模型。
 2. 将下节示例中的 `JM_RELAY_BIND` 换成中继机器实际拥有的[受控网卡地址](https://gofrp.org/en/docs/reference/server-configures/)，例如云主机映射公网 IP 的私网地址。按实际网络限制控制口只接收企业代理的连接，业务口只授权给试点用户网络。保留公司侧所有服务端口在内网。中继前若有负载均衡，使用 TCP 透传，不在公网解密 HTTPS。
 3. 企业端设置 `JM_HOST=office.example.test` 和 `JM_RELAY_HOST=relay.example.test`，替换为自有域名。按下节顺序启动 frps、远程 Caddy、frpc。frpc 与 frps 的 `JM_CONTROL_PORT`、`JM_RELAY_PORT` 和令牌分别一致。frpc 的 `JM_REMOTE_PORT` 指向企业远程 Caddy。
-4. 手机切到获准的外部网络，浏览器访问 `https://office.example.test:18443/m/`，App 只填 `https://office.example.test:18443`。用合成员工账号检查登录、上传、下载与回执。再用合成老板账号确认远程请求 `/api/v1/settings/ai` 返回 403，内网入口仍可管理。停用员工后检查原有会话与下载失效。停止 frpc 后确认外部入口关闭、内网仍可收件。
+4. 手机切到获准的外部网络，浏览器访问 `https://office.example.test:19443/m/`，App 只填 `https://office.example.test:19443`。用合成员工账号检查登录、上传、下载与回执。再用合成老板账号确认远程请求 `/api/v1/settings/ai` 返回 403，内网入口仍可管理。停用员工后检查原有会话与下载失效。停止 frpc 后确认外部入口关闭、内网仍可收件。
 
 ## 两侧独立配置
 
@@ -34,7 +36,7 @@ python3 tests/loopback.py --relay
 中继主机只运行 [frps.toml](frps.toml)，绑定地址默认本机。代理只允许分配一个约定端口。
 
 ```sh
-export JM_RELAY_BIND=127.0.0.1 JM_CONTROL_PORT=17400 JM_RELAY_PORT=18443
+export JM_RELAY_BIND=127.0.0.1 JM_CONTROL_PORT=17400 JM_RELAY_PORT=19443
 export JM_TOKEN_FILE=/path/to/tunnel.token
 export JM_RELAY_CERT=/path/to/control.crt JM_RELAY_KEY=/path/to/control.key
 frps verify -c relay/frps.toml
@@ -53,12 +55,16 @@ caddy run --config agent/Caddyfile.remote --adapter caddyfile
 企业主机还需[代理配置](../agent/frpc.toml)。仅向客户确认的中继地址建立出站控制连接。JM_RELAY_CA 须能验证控制通道证书及 JM_RELAY_HOST。代理进程无需读取业务私钥。
 
 ```sh
-export JM_RELAY_HOST=127.0.0.1 JM_CONTROL_PORT=17400 JM_RELAY_PORT=18443
+export JM_RELAY_HOST=127.0.0.1 JM_CONTROL_PORT=17400 JM_RELAY_PORT=19443
 export JM_TOKEN_FILE=/path/to/tunnel.token JM_RELAY_CA=/path/to/control-ca.crt
 export JM_REMOTE_PORT=8444
 frpc verify -c agent/frpc.toml
 frpc -c agent/frpc.toml
 ```
+
+## 同一公网 IP 下的会话隔离
+
+不同端口仍可能收到同一主机的浏览器 Cookie。内网与远程企业网关向应用转发时只保留 `JIANMI_SESSION`。独立运营台使用不同的 IP 或域名。共用 IP 试点时，给运营台单独的浏览器配置文件，禁止用它访问员工端或同 IP 的其他站点。企业员工端口示例为 `19443`，运营台端口示例为 `18443`，两端不共用证书私钥。
 
 ## 投用前
 

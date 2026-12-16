@@ -32,7 +32,7 @@ class Echo(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get('Content-Length', 0)))
-        if (self.headers.get('Cookie') != 'test=synthetic'
+        if (self.headers.get_all('Cookie') != ['JIANMI_SESSION=demo_42==']
                 or self.headers.get('X-CSRF-TOKEN') != 'synthetic'
                 or self.headers.get('X-Jianmi-Viewer') != 'sample'
                 or body != b'synthetic\x00body'):
@@ -70,7 +70,8 @@ def verify(ctx, listen, path, expected, method='GET', remote=False, upstream=Non
     try:
         headers = {'X-Jianmi-Remote': 'client-supplied'}
         if method == 'POST':
-            headers.update({'Cookie': 'test=synthetic', 'X-CSRF-TOKEN': 'synthetic',
+            headers.update({'Cookie': 'JIANMI_OPS=test; JIANMI_SESSION=demo_42==; other=test',
+                            'X-CSRF-TOKEN': 'synthetic',
                             'X-Jianmi-Viewer': 'sample'})
         conn.request(method, path, body=b'synthetic\x00body' if method == 'POST' else None,
                      headers=headers)
