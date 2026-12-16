@@ -15,6 +15,8 @@ https://{$JM_HOST:localhost}:{$JM_PORT:8443} {
 		X-Content-Type-Options "nosniff"
 		-Server
 	}
+	@mobile path /m /m/
+	rewrite @mobile /m/index.html
 	reverse_proxy 127.0.0.1:{$JM_WEB_PORT:4880} {
 		header_up -X-Jianmi-Remote
 	}

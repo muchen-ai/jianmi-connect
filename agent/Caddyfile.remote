@@ -16,6 +16,7 @@ https://{$JM_HOST:localhost}:{$JM_REMOTE_PORT:8444} {
 		-Server
 	}
 
+	@mobile path /m /m/
 	@private path_regexp private (?i)^/api/v1/(admin|settings|bootstrap|licenses?|devices|audit|tools|me/tools)(/|$)
 	@members {
 		path_regexp members (?i)^/api/v1/members(/|$)
@@ -24,6 +25,7 @@ https://{$JM_HOST:localhost}:{$JM_REMOTE_PORT:8444} {
 	route {
 		respond @private 403
 		respond @members 403
+		rewrite @mobile /m/index.html
 		reverse_proxy 127.0.0.1:{$JM_WEB_PORT:4880} {
 			header_up X-Jianmi-Remote 1
 		}

@@ -26,10 +26,19 @@ class Echo(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
         self.send_header('Test-Remote', self.headers.get('X-Jianmi-Remote', 'absent'))
+        self.send_header('Test-Path', self.path)
         self.end_headers()
         self.wfile.write(b'synthetic')
 
-    do_POST = do_GET
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get('Content-Length', 0)))
+        if (self.headers.get('Cookie') != 'test=synthetic'
+                or self.headers.get('X-CSRF-TOKEN') != 'synthetic'
+                or self.headers.get('X-Jianmi-Viewer') != 'sample'
+                or body != b'synthetic\x00body'):
+            self.send_error(400)
+            return
+        self.do_GET()
 
     def log_message(self, *args):
         pass
@@ -56,22 +65,40 @@ def service(cmd, env, listen):
             process.wait(timeout=5)
 
 
-def verify(ctx, listen, path, expected, method='GET', remote=False):
+def verify(ctx, listen, path, expected, method='GET', remote=False, upstream=None):
     conn = http.client.HTTPSConnection('127.0.0.1', int(listen), context=ctx, timeout=4)
     try:
-        conn.request(method, path, headers={'X-Jianmi-Remote': 'client-supplied'})
+        headers = {'X-Jianmi-Remote': 'client-supplied'}
+        if method == 'POST':
+            headers.update({'Cookie': 'test=synthetic', 'X-CSRF-TOKEN': 'synthetic',
+                            'X-Jianmi-Viewer': 'sample'})
+        conn.request(method, path, body=b'synthetic\x00body' if method == 'POST' else None,
+                     headers=headers)
         response = conn.getresponse()
         if response.status != expected:
             raise ValueError(f'{path} 预期 {expected} 实际 {response.status}')
         if expected == 200 and response.read() != b'synthetic':
             raise ValueError('未收到测试响应')
+        if expected == 200 and response.getheader('Test-Path') != (upstream or path):
+            raise ValueError(f'{path} 转发路径不正确')
         if expected == 200 and response.getheader('Test-Remote') != ('1' if remote else 'absent'):
             raise ValueError('入口标记未正确设置')
     finally:
         conn.close()
 
 
-def relay(ctx, env, tmp, ca, ca_key, openssl, extensions):
+def mobile(ctx, listen, remote):
+    verify(ctx, listen, '/m', 200, remote=remote, upstream='/m/index.html')
+    verify(ctx, listen, '/m/?v=2', 200, remote=remote, upstream='/m/index.html?v=2')
+    for path in ['/m/index.html', '/m/assets/app.js', '/m/static/logo.png',
+                 '/api/v1/projects', '/api/v1/tasks', '/api/v1/receipts?mine=true']:
+        verify(ctx, listen, path, 200, remote=remote)
+    for action in ['receipts', 'assistant']:
+        verify(ctx, listen, '/api/v1/projects/sample/' + action, 200, 'POST', remote)
+
+
+@contextmanager
+def relay(env, tmp, ca, ca_key, openssl, extensions):
     token = tmp / 'test.token'
     token.write_text(secrets.token_hex(32))
     key, crt, csr = tmp / 'relay.key', tmp / 'relay.crt', tmp / 'relay.csr'
@@ -91,17 +118,31 @@ def relay(ctx, env, tmp, ca, ca_key, openssl, extensions):
         subprocess.run([binary, 'verify', '-c', config], cwd=ROOT, env=scope, check=True)
     with service(['caddy', 'run', '--config', 'agent/Caddyfile.remote'],
                  dict(env, JM_REMOTE_PORT=remote), remote), service(
-                     ['frps', '-c', 'relay/frps.toml'], frps, control), service(
-                     ['frpc', '-c', 'agent/frpc.toml'], frpc, entry):
-        for path in ['health', 'me', 'csrf', 'members', 'me/sessions']:
-            verify(ctx, entry, '/api/v1/' + path, 200, remote=True)
-        for path in ['join', 'sessions']:
-            verify(ctx, entry, '/api/v1/' + path, 200, 'POST', remote=True)
-        verify(ctx, entry, '/api/v1/members/1', 403, 'POST')
-        for noun in ['admin', 'settings', 'bootstrap', 'license', 'devices', 'audit', 'tools', 'me/tools']:
-            verify(ctx, entry, '/api/v1/' + noun, 403)
-    verify(ctx, env['JM_PORT'], '/api/v1/health', 200)
-    print('TCP 透传、管理路由限制与中继停用验证通过')
+                     ['frps', '-c', 'relay/frps.toml'], frps, control):
+        with service(['frpc', '-c', 'agent/frpc.toml'], frpc, entry):
+            yield entry
+        # 中继仍在运行。停企业代理后，该企业的员工入口必须关闭。
+        for _ in range(50):
+            try:
+                with socket.create_connection(('127.0.0.1', int(entry)), timeout=1):
+                    time.sleep(.1)
+            except ConnectionRefusedError:
+                break
+        else:
+            raise RuntimeError('停用企业代理后仍可连接中继业务端口')
+
+
+def remote(ctx, entry):
+    mobile(ctx, entry, True)
+    for path in ['health', 'me', 'csrf', 'members', 'me/sessions']:
+        verify(ctx, entry, '/api/v1/' + path, 200, remote=True)
+    for path in ['join', 'sessions']:
+        verify(ctx, entry, '/api/v1/' + path, 200, 'POST', remote=True)
+    verify(ctx, entry, '/api/v1/members/1', 403, 'POST')
+    verify(ctx, entry, '/api/v1/settings/ai', 403, 'PUT')
+    verify(ctx, entry, '/api/v1/settings/ai/preview', 403, 'POST')
+    for noun in ['admin', 'settings', 'bootstrap', 'license', 'devices', 'audit', 'tools', 'me/tools']:
+        verify(ctx, entry, '/api/v1/' + noun, 403)
 
 
 def main():
@@ -133,10 +174,16 @@ def main():
                    JM_BIND='127.0.0.1', JM_PORT=local, JM_WEB_PORT=str(web.server_port),
                    JM_CERT=str(crt), JM_KEY=str(key))
         with service(['caddy', 'run', '--config', 'agent/Caddyfile'], env, local):
+            mobile(ctx, local, False)
             verify(ctx, local, '/api/v1/health', 200)
             verify(ctx, local, '/api/v1/settings', 200)
+            verify(ctx, local, '/api/v1/settings/ai', 200)
             if args.relay:
-                relay(ctx, env, tmp, ca, ca_key, openssl, extensions)
+                with relay(env, tmp, ca, ca_key, openssl, extensions) as entry:
+                    remote(ctx, entry)
+                verify(ctx, local, '/api/v1/health', 200)
+                mobile(ctx, local, False)
+                print('移动端、TCP 透传、管理路由限制与企业代理停用验证通过')
         web.shutdown()
         print('企业 HTTPS 回环验证通过')
 
